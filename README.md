@@ -1,0 +1,43 @@
+# Starfall Prospector
+
+[![make.fun](https://make.fun)](https://make.fun/bounty/best-space-exploration-game-20261204-1200) — an entry for the [make.fun](https://make.fun) bounty ["Make the best space exploration game"](https://make.fun/bounty/best-space-exploration-game-20261204-1200).
+
+A 2D space exploration game that runs entirely offline in a desktop browser. You pilot a prospector ship through an asteroid belt: scan rocks, mine helium-3, water ice and rare minerals, watch your fuel, log every discovery, spend your haul on ship upgrades, and return to base to complete the mission.
+
+## How to run
+
+No build step, no install, no network — Node 22+ and a desktop browser are all you need.
+
+```sh
+node serve.ts
+```
+
+Then open <http://localhost:8080> (or any port with `node serve.ts --port 3000`).
+
+You can also open `game/index.html` directly in a browser.
+
+## How to play
+
+- **Fly:** `W`/`↑` thrust, `A`/`D` or `←`/`→` steer. Mouse: click to set a waypoint, or steer toward the cursor.
+- **Scan:** press `S` (or the Scan button) near an asteroid to reveal what it holds — helium-3, water ice, or rare minerals — before you spend fuel mining it.
+- **Mine:** press `Space` (or hold the Mine button) while close to a scanned asteroid. Mining drains the rock and fills your cargo hold.
+- **Fuel:** thrusting and mining burn fuel. Run dry and you drift — dock at the base to refuel.
+- **Discovery log:** every scanned and mined asteroid is recorded in the log (`L` to open it).
+- **Upgrades:** spend mined resources at the base on a bigger cargo hold, a stronger drill, a better scanner, and a larger fuel tank.
+- **Mission goal:** fill the mission quota of helium-3, water ice and rare minerals, then return to base to complete the mission.
+
+## Repository layout
+
+| Path | What it is |
+| --- | --- |
+| `game/` | The playable game: `index.html` plus its own scripts, styles and assets. Static files only, no library, no network requests. |
+| `screenshots/` | 4 screenshots of the game (JPEG). The first by name is the cover. |
+| `shots.json` | How each screenshot was taken: the `?shot=…&seed=7` query each one renders. |
+| `main.ts` | The entry program (Node 22, standard library only): copies `game/` and `screenshots/` to `/output` and writes `/output/dossier.json` with the vendored make.fun library. Run it with `MAKEFUN_OUTPUT_DIR=out node main.ts`. |
+| `serve.ts` | A tiny local static server for `game/` on <http://localhost:8080>. |
+| `vendor/makefun-game.ts` | The make.fun game library, vendored byte-for-byte from the bounty starter kit. |
+| `LICENSE` | MIT License. |
+
+## License
+
+MIT — see [LICENSE](LICENSE).
