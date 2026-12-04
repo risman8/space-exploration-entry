@@ -1,6 +1,10 @@
+[![make.fun · best-space-exploration-game-20261204-1200](https://make.fun/badge/best-space-exploration-game-20261204-1200.svg)](https://make.fun/bounty/best-space-exploration-game-20261204-1200)
+[![rank](https://make.fun/badge/risman8/space-exploration-entry/rank.svg)](https://make.fun/bounty/best-space-exploration-game-20261204-1200)
+[![reward](https://make.fun/badge/risman8/space-exploration-entry/reward.svg)](https://make.fun/bounty/best-space-exploration-game-20261204-1200)
+
 # Starfall Prospector
 
-[![make.fun](https://make.fun)](https://make.fun/bounty/best-space-exploration-game-20261204-1200) — an entry for the [make.fun](https://make.fun) bounty ["Make the best space exploration game"](https://make.fun/bounty/best-space-exploration-game-20261204-1200).
+An entry for the [make.fun](https://make.fun) bounty ["Make the best space exploration game"](https://make.fun/bounty/best-space-exploration-game-20261204-1200).
 
 A 2D space exploration game that runs entirely offline in a desktop browser. You pilot a prospector ship through an asteroid belt: scan rocks, mine helium-3, water ice and rare minerals, watch your fuel, log every discovery, spend your haul on ship upgrades, and return to base to complete the mission.
 
