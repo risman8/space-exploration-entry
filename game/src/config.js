@@ -100,3 +100,49 @@ export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
 
 /** Where the best score is kept between visits (this browser only). */
 export const BEST_KEY = 'starfall-prospector.best';
+
+// ---- Base defense, waves, bosses, skills, rebirth (v2) ----
+
+/** Defeating the boss of this wave completes the mission; waves continue endlessly after. */
+export const WIN_WAVE = 30;
+
+/** Enemy HP/attack/defense grow by this factor per wave — a fixed curve set from the
+ *  start, never raised by rebirth, so after a rebirth the early waves fall faster. */
+export const ENEMY_SCALE = 1.12;
+
+/** Each rebirth adds this much to mining-credit gain, attack and defense, compounding. */
+export const REBIRTH_BONUS = 0.25;
+
+/** The home base: hit points and how many turret slots it starts with. */
+export const BASE_DEF = { maxHp: 200, slots: 4, upgradeCost: 80, upgradeHp: 100, maxLevel: 5 };
+
+/** Defense turrets: bought docked, placed on the slots ringing the base, auto-fire. */
+export const TURRET = { baseCost: 60, costStep: 40, damage: 8, rate: 1, range: 300 };
+
+/** The ship's cannon: auto-fires at the nearest enemy in range. */
+export const SHIP_WEAPON = { damage: 6, rate: 2, range: 320 };
+
+/** The ship's hull: 0 means the ship is destroyed. */
+export const SHIP_HULL = 100;
+
+/** Raiders: the fixed base stats every wave scales from. */
+export const ENEMY = {
+  hp: 30, attack: 4, speed: 70, radius: 12,
+  shootRange: 260, shootDamage: 6, shootInterval: 2.2,
+};
+
+/** Bosses: every 10th wave. hpMult/attackMult are on top of the wave's fixed scaling. */
+export const BOSS = { hpMult: 12, attackMult: 3, speed: 45, radius: 30, reward: 150, skillPoints: 3 };
+
+/** Waves: how many raiders, how fast they arrive, and what clearing one pays. */
+export const WAVE = { spawnInterval: 1.2, rewardBase: 20, rewardPerWave: 5 };
+
+/** Skill tree: 3 branches, 5 levels each, 1 skill point per level. Points persist rebirth. */
+export const SKILL_TREE = [
+  { key: 'base', name: 'Base', desc: '+25% base max HP, +1 turret slot every 2 levels', max: 5 },
+  { key: 'defense', name: 'Defense', desc: '+20% turret damage, +10% turret range', max: 5 },
+  { key: 'ship', name: 'Spaceship', desc: '+15% weapon damage, +15% hull, +10% thrust', max: 5 },
+];
+
+/** Turret slot angles around the base (degrees): 4 to start, up to 6 with Base skill. */
+export const TURRET_SLOTS = [45, 135, 225, 315, 0, 90, 180, 270];

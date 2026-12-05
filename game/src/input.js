@@ -10,6 +10,11 @@ export const ACTION_UPGRADE_1 = 8;
 export const ACTION_UPGRADE_2 = 16;
 export const ACTION_UPGRADE_3 = 32;
 export const ACTION_UPGRADE_4 = 64;
+export const ACTION_WAVE = 128;
+export const ACTION_SKILL = 256;
+export const ACTION_REBIRTH = 512;
+export const ACTION_TURRET = 1024;
+export const ACTION_BASE = 2048;
 
 const UP = new Set(['ArrowUp', 'KeyW']);
 const DOWN = new Set(['ArrowDown', 'KeyS']);
@@ -19,11 +24,16 @@ const CONFIRM = new Set(['Space', 'Enter']);
 const PAUSE = new Set(['KeyP', 'Escape']);
 const SCAN = new Set(['KeyE']);
 const MINE = new Set(['KeyF']);
+const WAVE = new Set(['KeyG']);
+const SKILL = new Set(['KeyK']);
+const REBIRTH = new Set(['KeyR']);
 const UPGRADE_KEYS = new Map([
   ['Digit1', ACTION_UPGRADE_1],
   ['Digit2', ACTION_UPGRADE_2],
   ['Digit3', ACTION_UPGRADE_3],
   ['Digit4', ACTION_UPGRADE_4],
+  ['Digit5', ACTION_TURRET],
+  ['Digit6', ACTION_BASE],
 ]);
 
 export function createInput(target) {
@@ -44,6 +54,12 @@ export function createInput(target) {
     else if (MINE.has(event.code)) mineKey = true;
     else if (SCAN.has(event.code)) {
       if (!event.repeat) actions |= ACTION_SCAN;
+    } else if (WAVE.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_WAVE;
+    } else if (SKILL.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_SKILL;
+    } else if (REBIRTH.has(event.code)) {
+      if (!event.repeat) actions |= ACTION_REBIRTH;
     } else if (CONFIRM.has(event.code)) {
       if (event.code === 'Space') spaceHeld = true;
       if (!event.repeat) actions |= ACTION_CONFIRM | ACTION_SCAN;

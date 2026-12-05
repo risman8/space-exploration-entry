@@ -6,7 +6,7 @@
 
 An entry for the [make.fun](https://make.fun) bounty ["Make the best space exploration game"](https://make.fun/bounty/best-space-exploration-game-20261204-1200).
 
-A 2D space exploration game that runs entirely offline in a desktop browser. You pilot a prospector ship through an asteroid belt: scan rocks, mine helium-3, water ice and rare minerals, watch your fuel, log every discovery, spend your haul on ship upgrades, and return to base to complete the mission.
+A 2D space exploration game that runs entirely offline in a desktop browser. You pilot a prospector ship through an asteroid belt: scan rocks, mine helium-3, water ice and rare minerals, watch your fuel, log every discovery, spend your haul on ship upgrades, and return to base to complete the mission. But the belt is not empty: raiders come for the home base in waves. Build turrets, hold the line, beat the boss of every 10th wave, learn skills, and rebirth stronger — defeat the wave-30 boss to win.
 
 ## How to run
 
@@ -29,6 +29,11 @@ You can also open `game/index.html` directly in a browser.
 - **Discovery log:** every scanned and mined asteroid is recorded in the log (`L` to open it).
 - **Upgrades:** spend mined resources at the base on a bigger cargo hold, a stronger drill, a better scanner, and a larger fuel tank.
 - **Mission goal:** fill the mission quota of helium-3, water ice and rare minerals, then return to base to complete the mission.
+- **Base defense:** raiders attack the home base in waves — press `G` to start the next wave when you are ready. While docked, buy defense turrets (`5`) on the ring slots around the base and reinforce the base itself (`6`). Turrets auto-fire; your ship's cannon auto-fires too. If the base falls, the run ends.
+- **Bosses:** every 10th wave brings a dreadnought — bigger, tougher, firing a three-shot spread. Beating it pays bonus credits and skill points.
+- **Skill tree:** press `K` to open it. Clearing waves and bosses earns skill points; spend them on three branches — Base (base HP and turret slots), Defense (turret damage and range), Spaceship (weapon damage, hull, thrust). Skills persist through rebirth.
+- **Rebirth:** unlocked by beating the wave-10 boss. Press `R` twice (between waves) to prestige: the wave, credits, base and turrets reset, but your skills stay and mining, attack and defense all grow +25% per rebirth. Enemy strength is a fixed curve set from the start, so after a rebirth the early waves fall faster.
+- **Win condition:** defeat the wave-30 boss to complete the mission. Endless mode continues after that — how far can you go?
 
 ## Repository layout
 

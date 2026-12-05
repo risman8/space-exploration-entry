@@ -4,7 +4,7 @@
 // the belt, the stations, the ship, the HUD, the minimap, the discovery log and the
 // upgrade panel. Text that holds a number is rebuilt only when the number changes, so a
 // frame allocates nothing.
-import { BASE, DOCK_RANGE, FIELD, FONT, MISSION_TARGET, PALETTE, RESOURCES, STAR, UPGRADE_MAX_LEVEL, UPGRADES, WORLD } from './config.js';
+import { BASE, BASE_DEF, DOCK_RANGE, FIELD, FONT, MISSION_TARGET, PALETTE, RESOURCES, SKILL_TREE, STAR, TURRET, UPGRADE_MAX_LEVEL, UPGRADES, WORLD } from './config.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
@@ -12,9 +12,16 @@ export const SCREEN_PAUSED = 'paused';
 export const SCREEN_OVER = 'over';
 
 /** The docked upgrade panel's geometry, in logical field coordinates (shared with hit-testing). */
-const PANEL = { x: 340, y: 96, width: 600, height: 470 };
+const PANEL = { x: 340, y: 96, width: 600, height: 576 };
 const UPGRADE_ROW = { x: 380, y0: 252, width: 520, height: 46, gap: 10 };
-const UNDOCK = { x: 520, y: 500, width: 240, height: 44 };
+const DEFENSE_ROW = { x: 380, y0: 500, width: 520, height: 46, gap: 10 };
+const UNDOCK = { x: 520, y: 616, width: 240, height: 40 };
+
+/** The skill tree panel's geometry (shared with hit-testing). */
+const SKILL_PANEL = { x: 240, y: 70, width: 800, height: 520 };
+const SKILL_COL = { x0: 260, width: 240, gap: 20 };
+const SKILL_BUY = { y: 340, width: 200, height: 40 };
+const REBIRTH_BUTTON = { x: 520, y: 500, width: 240, height: 44 };
 const MINIMAP = { x: FIELD.width - 190, y: 16, size: 170 };
 const LOG_PANEL = { x: FIELD.width - 290, y: 202, width: 274, height: 208 };
 
@@ -53,8 +60,28 @@ export function upgradeButtonAt(lx, ly) {
       return { type: 'upgrade', index };
     }
   }
+  for (let index = 0; index < 2; index += 1) {
+    const y = DEFENSE_ROW.y0 + index * (DEFENSE_ROW.height + DEFENSE_ROW.gap);
+    if (lx >= DEFENSE_ROW.x && lx <= DEFENSE_ROW.x + DEFENSE_ROW.width && ly >= y && ly <= y + DEFENSE_ROW.height) {
+      return { type: index === 0 ? 'turret' : 'base' };
+    }
+  }
   if (lx >= UNDOCK.x && lx <= UNDOCK.x + UNDOCK.width && ly >= UNDOCK.y && ly <= UNDOCK.y + UNDOCK.height) {
     return { type: 'undock' };
+  }
+  return null;
+}
+
+/** Which skill-tree button (or the rebirth button) a logical point lands on. */
+export function skillButtonAt(lx, ly) {
+  for (let index = 0; index < SKILL_TREE.length; index += 1) {
+    const x = SKILL_COL.x0 + index * (SKILL_COL.width + SKILL_COL.gap) + 20;
+    if (lx >= x && lx <= x + SKILL_BUY.width && ly >= SKILL_BUY.y && ly <= SKILL_BUY.y + SKILL_BUY.height) {
+      return { type: 'skill', index };
+    }
+  }
+  if (lx >= REBIRTH_BUTTON.x && lx <= REBIRTH_BUTTON.x + REBIRTH_BUTTON.width && ly >= REBIRTH_BUTTON.y && ly <= REBIRTH_BUTTON.y + REBIRTH_BUTTON.height) {
+    return { type: 'rebirth' };
   }
   return null;
 }
@@ -247,6 +274,102 @@ export function createRenderer(canvas) {
     context.arc(base.x, base.y, 9, 0, Math.PI * 2);
     context.fill();
     text('HOME BASE', base.x, base.y - base.radius - 12, 16, PALETTE.base, 'center');
+    // Base hull: the bar the raiders are trying to empty.
+    const hpFrac = base.hp / base.maxHp;
+    context.fillStyle = '#20263a';
+    context.fillRect(base.x - 40, base.y - base.radius - 32, 80, 6);
+    context.fillStyle = hpFrac > 0.25 ? PALETTE.base : PALETTE.danger;
+    context.fillRect(base.x - 40, base.y - base.radius - 32, 80 * Math.max(0, hpFrac), 6);
+  }
+
+  function drawTurrets(state) {
+    for (const turret of state.turrets) {
+      context.fillStyle = '#3f6b4a';
+      context.beginPath();
+      context.arc(turret.x, turret.y, 10, 0, Math.PI * 2);
+      context.fill();
+      context.strokeStyle = '#5fd68a';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.arc(turret.x, turret.y, 10, 0, Math.PI * 2);
+      context.stroke();
+      context.strokeStyle = '#dfe6f2';
+      context.lineWidth = 3;
+      context.beginPath();
+      context.moveTo(turret.x, turret.y);
+      context.lineTo(turret.x + Math.cos(turret.aim) * 16, turret.y + Math.sin(turret.aim) * 16);
+      context.stroke();
+      if (turret.flash > 0) {
+        context.fillStyle = 'rgba(255, 220, 120, 0.9)';
+        context.beginPath();
+        context.arc(turret.x + Math.cos(turret.aim) * 18, turret.y + Math.sin(turret.aim) * 18, 5, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+  }
+
+  function drawEnemies(state) {
+    for (const enemy of state.enemies) {
+      const angle = Math.atan2(BASE.y - enemy.y, BASE.x - enemy.x);
+      context.save();
+      context.translate(enemy.x, enemy.y);
+      context.rotate(angle);
+      if (enemy.boss) {
+        // The dreadnought: a big spiked hull, dark red with a hot core.
+        context.fillStyle = '#8a1f2e';
+        context.beginPath();
+        for (let spike = 0; spike < 8; spike += 1) {
+          const a = (spike / 8) * Math.PI * 2;
+          const r = spike % 2 === 0 ? enemy.radius + 12 : enemy.radius;
+          const px = Math.cos(a) * r;
+          const py = Math.sin(a) * r;
+          if (spike === 0) context.moveTo(px, py);
+          else context.lineTo(px, py);
+        }
+        context.closePath();
+        context.fill();
+        context.fillStyle = '#ff2e63';
+        context.beginPath();
+        context.arc(0, 0, enemy.radius * 0.55, 0, Math.PI * 2);
+        context.fill();
+      } else {
+        context.fillStyle = enemy.hitFlash > 0 ? '#ff8a7a' : '#e5534b';
+        context.beginPath();
+        context.moveTo(16, 0);
+        context.lineTo(-10, -10);
+        context.lineTo(-5, 0);
+        context.lineTo(-10, 10);
+        context.closePath();
+        context.fill();
+      }
+      context.restore();
+      // Health bar, and a BOSS label for the dreadnought.
+      const width = enemy.boss ? 72 : 30;
+      const frac = enemy.hp / enemy.maxHp;
+      context.fillStyle = '#20263a';
+      context.fillRect(enemy.x - width / 2, enemy.y - enemy.radius - 16, width, 5);
+      context.fillStyle = enemy.boss ? '#ff2e63' : frac > 0.25 ? PALETTE.danger : PALETTE.danger;
+      context.fillRect(enemy.x - width / 2, enemy.y - enemy.radius - 16, width * Math.max(0, frac), 5);
+      if (enemy.boss) text('BOSS', enemy.x, enemy.y - enemy.radius - 22, 15, '#ff2e63', 'center');
+    }
+  }
+
+  function drawProjectiles(state) {
+    for (const p of state.projectiles) {
+      if (p.friendly) {
+        context.strokeStyle = 'rgba(255, 220, 120, 0.95)';
+        context.lineWidth = 3;
+        context.beginPath();
+        context.moveTo(p.x - p.vx * 0.02, p.y - p.vy * 0.02);
+        context.lineTo(p.x, p.y);
+        context.stroke();
+      } else {
+        context.fillStyle = '#ff6b4a';
+        context.beginPath();
+        context.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
   }
 
   function drawDerelict(state) {
@@ -374,6 +497,9 @@ export function createRenderer(canvas) {
     drawAsteroids(state);
     drawDerelict(state);
     drawBase(state);
+    drawTurrets(state);
+    drawEnemies(state);
+    drawProjectiles(state);
     drawMiningBeam(state);
     drawShip(state);
   }
@@ -385,12 +511,12 @@ export function createRenderer(canvas) {
     context.fillRect(x, y, width * Math.max(0, Math.min(1, frac)), height);
   }
 
-  function drawHud(state) {
-    // Top-left: fuel, cargo, credits, score, objective.
+  function drawHud(state, skillOpen) {
+    // Top-left: fuel, cargo, credits, score, objective, hull, skills.
     context.fillStyle = 'rgba(20, 26, 44, 0.85)';
-    context.fillRect(16, 16, 300, 168);
+    context.fillRect(16, 16, 300, 216);
     context.strokeStyle = PALETTE.panelEdge;
-    context.strokeRect(16, 16, 300, 168);
+    context.strokeRect(16, 16, 300, 216);
     text('STARFALL PROSPECTOR', 28, 40, 18, PALETTE.text, 'left');
     text(fuelLabel(Math.floor(state.ship.fuel)), 28, 66, 16, PALETTE.fuel, 'left');
     drawBar(96, 54, 200, 12, state.ship.fuel / state.stats.maxFuel, PALETTE.fuel);
@@ -402,6 +528,36 @@ export function createRenderer(canvas) {
     text(scoreLabel(state.score), 180, 140, 16, PALETTE.text, 'left');
     text(`Objective: ${state.earned}/${MISSION_TARGET} credits`, 28, 164, 14, PALETTE.muted, 'left');
     drawBar(28, 170, 276, 6, state.earned / MISSION_TARGET, PALETTE.good);
+    text(`Hull ${Math.floor(state.shipHull)}/${Math.floor(state.shipHullMax)}`, 28, 194, 16, PALETTE.text, 'left');
+    drawBar(96, 182, 200, 12, state.shipHull / state.shipHullMax, '#4fc3f7');
+    text(`Skill pts ${state.skillPoints}  •  Rebirth x${state.rebirths}`, 28, 216, 14, PALETTE.muted, 'left');
+
+    // Top-centre: the wave bar — what is coming, and how the base is holding up.
+    // Hidden while a panel is open: the docked and skill panels cover this spot.
+    if (!state.docked && !skillOpen) {
+      const wave = state.wave;
+      let waveText;
+      let waveColor = PALETTE.accent;
+      if (wave.phase === 'wave') {
+        if (wave.boss) {
+          waveText = `BOSS WAVE ${wave.number} — destroy the dreadnought!`;
+          waveColor = PALETTE.danger;
+        } else {
+          waveText = `WAVE ${wave.number} — ${state.enemies.length + wave.spawnLeft} raiders left`;
+        }
+      } else if (wave.number === 0) {
+        waveText = 'Press G to start Wave 1 — mine and build first';
+      } else {
+        waveText = `BUILD — Wave ${wave.number + 1} next • Press G to start`;
+      }
+      context.fillStyle = 'rgba(20, 26, 44, 0.85)';
+      context.fillRect(FIELD.width / 2 - 210, 60, 420, 44);
+      context.strokeStyle = PALETTE.panelEdge;
+      context.strokeRect(FIELD.width / 2 - 210, 60, 420, 44);
+      text(waveText, FIELD.width / 2, 80, 16, waveColor, 'center');
+      text(`Base ${Math.floor(state.base.hp)}/${Math.floor(state.base.maxHp)}`, FIELD.width / 2 - 196, 97, 13, PALETTE.base, 'left');
+      drawBar(FIELD.width / 2 - 140, 90, 336, 7, state.base.hp / state.base.maxHp, PALETTE.base);
+    }
 
     // Top-right: minimap and mission time.
     context.fillStyle = 'rgba(20, 26, 44, 0.85)';
@@ -429,6 +585,12 @@ export function createRenderer(canvas) {
     context.beginPath();
     context.arc(MINIMAP.x + state.ship.x * scale, MINIMAP.y + state.ship.y * scale, 3, 0, Math.PI * 2);
     context.fill();
+    for (const enemy of state.enemies) {
+      context.fillStyle = enemy.boss ? '#ff2e63' : '#e5534b';
+      context.beginPath();
+      context.arc(MINIMAP.x + enemy.x * scale, MINIMAP.y + enemy.y * scale, enemy.boss ? 4 : 2.5, 0, Math.PI * 2);
+      context.fill();
+    }
     context.strokeStyle = 'rgba(255, 255, 255, 0.5)';
     context.strokeRect(MINIMAP.x + camera.x * scale, MINIMAP.y + camera.y * scale, FIELD.width * scale, FIELD.height * scale);
     text(timeLabel(formatTime(state.missionTime)), MINIMAP.x + MINIMAP.size, MINIMAP.y + MINIMAP.size + 12, 14, PALETTE.muted, 'right');
@@ -447,25 +609,36 @@ export function createRenderer(canvas) {
     }
 
     // Bottom-left: the controls reminder.
-    text('WASD / arrows: fly   Click: autopilot   E: scan   F: mine   P: pause', 16, FIELD.height - 16, 14, PALETTE.muted, 'left');
+    text('WASD / arrows: fly   Click: autopilot   E: scan   F: mine   G: wave   K: skills   P: pause', 16, FIELD.height - 16, 14, PALETTE.muted, 'left');
 
     // Bottom-centre: the contextual prompt for what the ship can do right now.
-    text(promptFor(state), FIELD.width / 2, FIELD.height - 16, 16, PALETTE.accent, 'center');
+    // One line above the controls reminder, so the two never collide. Skipped while
+    // docked: the docked panel already shows the same keys, and it would sit on the
+    // panel's bottom edge.
+    if (!state.docked) text(promptFor(state), FIELD.width / 2, FIELD.height - 38, 16, PALETTE.accent, 'center');
 
     // Mission complete banner.
     if (state.complete) {
+      const winText = state.won
+        ? 'MISSION COMPLETE — Wave-30 boss defeated! Endless mode continues.'
+        : 'MISSION COMPLETE — 500 credits earned! Keep exploring.';
+      const bannerWidth = state.won ? 640 : 520;
       context.fillStyle = 'rgba(242, 201, 76, 0.92)';
-      context.fillRect(FIELD.width / 2 - 260, 16, 520, 40);
-      text('MISSION COMPLETE — 500 credits earned! Keep exploring.', FIELD.width / 2, 43, 18, '#1a1405', 'center');
+      context.fillRect(FIELD.width / 2 - bannerWidth / 2, 16, bannerWidth, 40);
+      text(winText, FIELD.width / 2, 43, 18, '#1a1405', 'center');
     }
     // Low-fuel warning.
     if (!state.docked && state.ship.fuel > 0 && state.ship.fuel < state.stats.maxFuel * 0.25) {
-      text('LOW FUEL — return to home base!', FIELD.width / 2, 72, 18, PALETTE.danger, 'center');
+      text('LOW FUEL — return to home base!', FIELD.width / 2, 124, 18, PALETTE.danger, 'center');
+    }
+    // Rebirth available: a reminder the player can prestige now.
+    if (state.rebirthUnlocked && state.wave.phase === 'build' && !state.docked) {
+      text(`REBIRTH READY — press K for the skill tree (x${(1 + 0.25 * state.rebirths).toFixed(2)} multipliers now)`, FIELD.width / 2, 148, 16, '#c792ea', 'center');
     }
   }
 
   function promptFor(state) {
-    if (state.docked) return 'Docked — 1-4 to upgrade, Space to undock';
+    if (state.docked) return 'Docked — 1-4 to upgrade, 5 turret, 6 base, Space to undock';
     const ship = state.ship;
     for (const planet of state.planets) {
       if (!planet.scanned && Math.hypot(ship.x - planet.x, ship.y - planet.y) < 260) {
@@ -482,6 +655,12 @@ export function createRenderer(canvas) {
     }
     if (Math.hypot(ship.x - BASE.x, ship.y - BASE.y) < 260) {
       return 'Press E to dock at home base — or drift in slowly';
+    }
+    if (state.wave.phase === 'wave') {
+      return `Wave ${state.wave.number} — defend the base!`;
+    }
+    if (state.wave.phase === 'build') {
+      return `Press G to start Wave ${state.wave.number + 1} — or keep mining`;
     }
     return 'Fly to a planet and press E to scan it';
   }
@@ -511,11 +690,90 @@ export function createRenderer(canvas) {
       text(`${index + 1}. ${def.name} — ${def.desc}`, UPGRADE_ROW.x + 12, y + 29, 17, afford || level >= UPGRADE_MAX_LEVEL ? PALETTE.text : PALETTE.muted, 'left');
       text(levelText, UPGRADE_ROW.x + UPGRADE_ROW.width - 12, y + 29, 17, level >= UPGRADE_MAX_LEVEL ? PALETTE.good : afford ? PALETTE.accent : PALETTE.muted, 'right');
     }
+    // Base defense: turrets on the ring slots, and reinforcing the base itself.
+    text(`Base defense — ${Math.floor(state.base.hp)}/${Math.floor(state.base.maxHp)} HP (press 5-6 or click):`, PANEL.x + 40, DEFENSE_ROW.y0 - 14, 17, PALETTE.text, 'left');
+    const slotsMax = BASE_DEF.slots + Math.floor(state.skills.base / 2);
+    const turretPrice = TURRET.baseCost + TURRET.costStep * state.turrets.length;
+    const turretAfford = state.turrets.length < slotsMax && state.credits >= turretPrice;
+    const turretY = DEFENSE_ROW.y0;
+    context.fillStyle = turretAfford ? '#1d2b22' : '#1a1e2b';
+    context.fillRect(DEFENSE_ROW.x, turretY, DEFENSE_ROW.width, DEFENSE_ROW.height);
+    context.strokeStyle = turretAfford ? PALETTE.good : PALETTE.panelEdge;
+    context.strokeRect(DEFENSE_ROW.x, turretY, DEFENSE_ROW.width, DEFENSE_ROW.height);
+    const turretText = state.turrets.length >= slotsMax
+      ? `Turrets ${state.turrets.length}/${slotsMax} — MAX (Base skill adds slots)`
+      : `5. Defense Turret — auto-fires at raiders (${state.turrets.length}/${slotsMax} slots)`;
+    text(turretText, DEFENSE_ROW.x + 12, turretY + 29, 17, turretAfford ? PALETTE.text : PALETTE.muted, 'left');
+    text(state.turrets.length >= slotsMax ? 'MAX' : `${turretPrice} cr`, DEFENSE_ROW.x + DEFENSE_ROW.width - 12, turretY + 29, 17, turretAfford ? PALETTE.accent : PALETTE.muted, 'right');
+    const basePrice = BASE_DEF.upgradeCost * state.base.level;
+    const baseAfford = state.base.level < BASE_DEF.maxLevel && state.credits >= basePrice;
+    const baseY = DEFENSE_ROW.y0 + DEFENSE_ROW.height + DEFENSE_ROW.gap;
+    context.fillStyle = baseAfford ? '#1d2b22' : '#1a1e2b';
+    context.fillRect(DEFENSE_ROW.x, baseY, DEFENSE_ROW.width, DEFENSE_ROW.height);
+    context.strokeStyle = baseAfford ? PALETTE.good : PALETTE.panelEdge;
+    context.strokeRect(DEFENSE_ROW.x, baseY, DEFENSE_ROW.width, DEFENSE_ROW.height);
+    text(`6. Reinforce Base — +100 max HP, full repair (Lv ${state.base.level})`, DEFENSE_ROW.x + 12, baseY + 29, 17, baseAfford ? PALETTE.text : PALETTE.muted, 'left');
+    text(state.base.level >= BASE_DEF.maxLevel ? 'MAX' : `${basePrice} cr`, DEFENSE_ROW.x + DEFENSE_ROW.width - 12, baseY + 29, 17, baseAfford ? PALETTE.accent : PALETTE.muted, 'right');
     context.fillStyle = '#1d2b22';
     context.fillRect(UNDOCK.x, UNDOCK.y, UNDOCK.width, UNDOCK.height);
     context.strokeStyle = PALETTE.good;
     context.strokeRect(UNDOCK.x, UNDOCK.y, UNDOCK.width, UNDOCK.height);
     text('Undock  (Space)', UNDOCK.x + UNDOCK.width / 2, UNDOCK.y + 29, 18, PALETTE.text, 'center');
+  }
+
+  function drawSkillPanel(state) {
+    context.fillStyle = 'rgba(5, 7, 15, 0.55)';
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    context.fillStyle = PALETTE.panel;
+    context.fillRect(SKILL_PANEL.x, SKILL_PANEL.y, SKILL_PANEL.width, SKILL_PANEL.height);
+    context.strokeStyle = PALETTE.panelEdge;
+    context.strokeRect(SKILL_PANEL.x, SKILL_PANEL.y, SKILL_PANEL.width, SKILL_PANEL.height);
+    text('SKILL TREE', FIELD.width / 2, SKILL_PANEL.y + 44, 32, PALETTE.text, 'center');
+    text(`Skill points: ${state.skillPoints}  •  Rebirths: ${state.rebirths}  •  Multipliers x${(1 + 0.25 * state.rebirths).toFixed(2)}`, FIELD.width / 2, SKILL_PANEL.y + 74, 17, PALETTE.accent, 'center');
+    for (let index = 0; index < SKILL_TREE.length; index += 1) {
+      const def = SKILL_TREE[index];
+      const level = state.skills[def.key];
+      const x = SKILL_COL.x0 + index * (SKILL_COL.width + SKILL_COL.gap);
+      text(`${index + 1}. ${def.name}`, x + SKILL_COL.width / 2, 196, 22, PALETTE.text, 'center');
+      // The description is wider than one column, so it wraps at the first comma.
+      const split = def.desc.indexOf(', ');
+      if (split === -1) {
+        text(def.desc, x + SKILL_COL.width / 2, 222, 14, PALETTE.muted, 'center');
+      } else {
+        text(def.desc.slice(0, split + 1), x + SKILL_COL.width / 2, 214, 14, PALETTE.muted, 'center');
+        text(def.desc.slice(split + 2), x + SKILL_COL.width / 2, 234, 14, PALETTE.muted, 'center');
+      }
+      // Level pips.
+      for (let pip = 0; pip < def.max; pip += 1) {
+        context.fillStyle = pip < level ? PALETTE.good : '#20263a';
+        context.beginPath();
+        context.arc(x + 40 + pip * 40, 258, 12, 0, Math.PI * 2);
+        context.fill();
+        context.strokeStyle = PALETTE.panelEdge;
+        context.stroke();
+      }
+      text(`Level ${level}/${def.max}`, x + SKILL_COL.width / 2, 292, 16, PALETTE.text, 'center');
+      const afford = level < def.max && state.skillPoints >= 1;
+      context.fillStyle = afford ? '#1d2b22' : '#1a1e2b';
+      context.fillRect(x + 20, SKILL_BUY.y, SKILL_BUY.width, SKILL_BUY.height);
+      context.strokeStyle = afford ? PALETTE.good : PALETTE.panelEdge;
+      context.strokeRect(x + 20, SKILL_BUY.y, SKILL_BUY.width, SKILL_BUY.height);
+      text(level >= def.max ? 'MAXED' : 'Learn  (1 pt)', x + 20 + SKILL_BUY.width / 2, SKILL_BUY.y + 27, 17, afford ? PALETTE.text : PALETTE.muted, 'center');
+    }
+    // Rebirth: prestige for +25% multipliers. Locked until the wave-10 boss falls.
+    text('REBIRTH', FIELD.width / 2, 462, 22, '#c792ea', 'center');
+    if (!state.rebirthUnlocked) {
+      text('Locked — defeat the Wave-10 boss to unlock rebirth.', FIELD.width / 2, 490, 16, PALETTE.muted, 'center');
+    } else {
+      text(`Ready — resets wave, credits, base and turrets; keeps skills; +25% mining, attack, defense (now x${(1 + 0.25 * state.rebirths).toFixed(2)}).`, FIELD.width / 2, 490, 15, PALETTE.muted, 'center');
+      const canRebirth = state.wave.phase === 'build';
+      context.fillStyle = canRebirth ? '#2b1d3a' : '#1a1e2b';
+      context.fillRect(REBIRTH_BUTTON.x, REBIRTH_BUTTON.y, REBIRTH_BUTTON.width, REBIRTH_BUTTON.height);
+      context.strokeStyle = canRebirth ? '#c792ea' : PALETTE.panelEdge;
+      context.strokeRect(REBIRTH_BUTTON.x, REBIRTH_BUTTON.y, REBIRTH_BUTTON.width, REBIRTH_BUTTON.height);
+      text(canRebirth ? 'REBIRTH  (R)' : 'REBIRTH (between waves)', REBIRTH_BUTTON.x + REBIRTH_BUTTON.width / 2, REBIRTH_BUTTON.y + 29, 18, canRebirth ? PALETTE.text : PALETTE.muted, 'center');
+    }
+    text('K or click outside to close', FIELD.width / 2, SKILL_PANEL.y + SKILL_PANEL.height - 16, 14, PALETTE.muted, 'center');
   }
 
   function drawOverlayPanel(title, lines, prompt) {
@@ -538,15 +796,15 @@ export function createRenderer(canvas) {
 
   const TITLE_LINES = [
     'Survey the Solara system: scan planets, mine Helium-3, ice and rare minerals,',
-    'sell the cargo at home base, and upgrade your ship. Reach 500 credits to win.',
-    'WASD / arrows to fly — click to autopilot — E to scan — hold F to mine.',
+    'sell the cargo at home base, build turrets and hold the base against raider waves.',
+    'Bosses every 10 waves — beat the wave-30 boss to win. Skills (K) and rebirth grow you stronger.',
     '',
   ];
   const PAUSED_LINES = ['The system will wait for you.'];
   const OVER_LINES = ['', ''];
 
   /** Paint one frame: the world through the camera, then the HUD or a panel for the screen. */
-  function draw(state, screen, best) {
+  function draw(state, screen, best, skillOpen) {
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.fillStyle = PALETTE.backdrop;
     context.fillRect(0, 0, canvas.width, canvas.height);
@@ -559,13 +817,22 @@ export function createRenderer(canvas) {
       drawOverlayPanel('Starfall Prospector', TITLE_LINES, 'Press Space or click to launch');
       return;
     }
-    drawHud(state);
+    drawHud(state, skillOpen);
     if (state.docked && screen === SCREEN_PLAY) drawDockedPanel(state);
+    if (skillOpen && screen === SCREEN_PLAY) drawSkillPanel(state);
     if (screen === SCREEN_PAUSED) drawOverlayPanel('Paused', PAUSED_LINES, 'Press P to resume');
     else if (screen === SCREEN_OVER) {
       OVER_LINES[0] = finalLabel(state.score);
       OVER_LINES[1] = bestLabel(best);
-      drawOverlayPanel('Stranded', OVER_LINES, 'Out of fuel — press Space or click to try again');
+      const reason = state.overReason;
+      const title = reason === 'base' ? 'Base Destroyed' : reason === 'ship' ? 'Ship Destroyed' : 'Stranded';
+      const prompt =
+        reason === 'base'
+          ? 'The raiders overran home base — press Space or click to try again'
+          : reason === 'ship'
+            ? 'Your ship was destroyed — press Space or click to try again'
+            : 'Out of fuel — press Space or click to try again';
+      drawOverlayPanel(title, OVER_LINES, prompt);
     }
   }
 

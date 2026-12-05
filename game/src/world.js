@@ -5,9 +5,10 @@
 // so the caller can react without the world knowing about screens or sound. Nothing here
 // allocates after createWorld returns, except short-lived log entries.
 import {
-  BASE, BASE_STATS, BELT, DERELICT_SALVAGE, DOCK_RANGE, DRIFT_GRACE, MINE_CLEARANCE,
-  MISSION_TARGET, PLANETS, RESOURCES, SCAN_RANGE, SCAN_SCORE, SHIP, STAR,
-  UPGRADE_MAX_LEVEL, UPGRADES, WORLD,
+  BASE, BASE_DEF, BASE_STATS, BELT, BOSS, DERELICT_SALVAGE, DOCK_RANGE, DRIFT_GRACE, ENEMY,
+  ENEMY_SCALE, MINE_CLEARANCE, MISSION_TARGET, PLANETS, REBIRTH_BONUS, RESOURCES, SCAN_RANGE,
+  SCAN_SCORE, SHIP, SHIP_HULL, SHIP_WEAPON, SKILL_TREE, STAR, TURRET, TURRET_SLOTS, WAVE,
+  WIN_WAVE, UPGRADE_MAX_LEVEL, UPGRADES, WORLD,
 } from './config.js';
 
 export const EVENT_OVER = 1;
@@ -18,6 +19,12 @@ export const EVENT_COMPLETE = 16;
 export const EVENT_MINING = 32;
 export const EVENT_UPGRADE = 64;
 export const EVENT_UNDOCK = 128;
+export const EVENT_WAVE_START = 256;
+export const EVENT_WAVE_CLEAR = 512;
+export const EVENT_BOSS_DOWN = 1024;
+export const EVENT_REBIRTH = 2048;
+export const EVENT_WIN = 4096;
+export const EVENT_BASE_HIT = 8192;
 
 const TWO_PI = Math.PI * 2;
 
@@ -67,7 +74,20 @@ export function createWorld(random) {
     asteroids,
     stars,
     derelict,
-    base: { x: BASE.x, y: BASE.y, radius: BASE.radius },
+    base: { x: BASE.x, y: BASE.y, radius: BASE.radius, hp: BASE_DEF.maxHp, maxHp: BASE_DEF.maxHp, level: 1 },
+    turrets: [],
+    enemies: [],
+    projectiles: [],
+    wave: { number: 0, phase: 'build', spawnLeft: 0, spawnTimer: 0, boss: false, bossSpawned: false },
+    skillPoints: 0,
+    skills: { base: 0, defense: 0, ship: 0 },
+    rebirths: 0,
+    rebirthUnlocked: false,
+    won: false,
+    overReason: '',
+    shipHull: SHIP_HULL,
+    shipHullMax: SHIP_HULL,
+    shipWeaponTimer: 0,
     cargo: { he3: 0, ice: 0, mineral: 0 },
     credits: 0,
     earned: 0,
@@ -99,8 +119,55 @@ export function createWorld(random) {
     const u = state.upgrades;
     state.stats.maxFuel = BASE_STATS.maxFuel * (1 + 0.5 * u.tank);
     state.stats.mineRate = BASE_STATS.mineRate * (1 + u.laser);
-    state.stats.thrust = BASE_STATS.thrust * (1 + 0.35 * u.engine);
+    state.stats.thrust = BASE_STATS.thrust * (1 + 0.35 * u.engine) * (1 + 0.1 * state.skills.ship);
     state.stats.cargoCap = BASE_STATS.cargoCap * (1 + 0.5 * u.cargo);
+    state.base.maxHp = baseMaxHp();
+    if (state.base.hp > state.base.maxHp) state.base.hp = state.base.maxHp;
+    state.shipHullMax = hullMax();
+    if (state.shipHull > state.shipHullMax) state.shipHull = state.shipHullMax;
+  }
+
+  /** The rebirth multiplier: +25% per rebirth to mining-credit gain, attack and defense. */
+  function rebirthMult() {
+    return 1 + REBIRTH_BONUS * state.rebirths;
+  }
+
+  /** Turret slots: 4 to start, +1 every 2 levels of the Base skill branch. */
+  function turretSlots() {
+    return BASE_DEF.slots + Math.floor(state.skills.base / 2);
+  }
+
+  function turretDamage() {
+    return TURRET.damage * rebirthMult() * (1 + 0.2 * state.skills.defense);
+  }
+
+  function turretRange() {
+    return TURRET.range * (1 + 0.1 * state.skills.defense);
+  }
+
+  function shipWeaponDamage() {
+    return SHIP_WEAPON.damage * rebirthMult() * (1 + 0.15 * state.skills.ship);
+  }
+
+  function baseMaxHp() {
+    return (BASE_DEF.maxHp + BASE_DEF.upgradeHp * (state.base.level - 1)) * rebirthMult() * (1 + 0.25 * state.skills.base);
+  }
+
+  function hullMax() {
+    return SHIP_HULL * rebirthMult() * (1 + 0.15 * state.skills.ship);
+  }
+
+  /** A wave's fixed enemy scaling, set from the start and never raised by rebirth. */
+  function waveScale(wave) {
+    return Math.pow(ENEMY_SCALE, wave - 1);
+  }
+
+  function enemyCount(wave) {
+    return Math.min(3 + Math.floor(wave * 0.8), 18);
+  }
+
+  function isBossWave(wave) {
+    return wave > 0 && wave % 10 === 0;
   }
 
   function placeBodies() {
@@ -141,7 +208,21 @@ export function createWorld(random) {
     state.earned = 0;
     state.score = 0;
     state.upgrades = { tank: 0, laser: 0, engine: 0, cargo: 0 };
+    state.base.level = 1;
+    state.turrets.length = 0;
+    state.enemies.length = 0;
+    state.projectiles.length = 0;
+    state.wave = { number: 0, phase: 'build', spawnLeft: 0, spawnTimer: 0, boss: false, bossSpawned: false };
+    state.skillPoints = 0;
+    state.skills = { base: 0, defense: 0, ship: 0 };
+    state.rebirths = 0;
+    state.rebirthUnlocked = false;
+    state.won = false;
+    state.overReason = '';
+    state.shipWeaponTimer = 0;
     recomputeStats();
+    state.base.hp = state.base.maxHp;
+    state.shipHull = state.shipHullMax;
     ship.fuel = state.stats.maxFuel;
     state.log.length = 0;
     state.missionTime = 0;
@@ -245,16 +326,358 @@ export function createWorld(random) {
     return EVENT_UPGRADE;
   }
 
+  /** Start the next wave: raiders (and a boss every 10th wave) come for the base. */
+  function startWave() {
+    if (state.over || state.wave.phase !== 'build') return 0;
+    const next = state.wave.number + 1;
+    const boss = isBossWave(next);
+    state.wave = {
+      number: next,
+      phase: 'wave',
+      spawnLeft: enemyCount(next) + (boss ? 1 : 0),
+      spawnTimer: 0,
+      boss,
+      bossSpawned: false,
+    };
+    addLog(
+      boss
+        ? `BOSS WAVE ${next} — a dreadnought is coming for the base!`
+        : `Wave ${next} inbound — raiders approaching the base!`,
+    );
+    return EVENT_WAVE_START;
+  }
+
+  /** Spawn one raider (or the boss) at the edge of the system, homing for the base. */
+  function spawnEnemy(boss) {
+    const wave = state.wave.number;
+    const scale = waveScale(wave);
+    const angle = random() * TWO_PI;
+    const hp = ENEMY.hp * scale * (boss ? BOSS.hpMult : 1);
+    state.enemies.push({
+      x: WORLD.center + Math.cos(angle) * 1750,
+      y: WORLD.center + Math.sin(angle) * 1750,
+      vx: 0,
+      vy: 0,
+      boss,
+      radius: boss ? BOSS.radius : ENEMY.radius,
+      hp,
+      maxHp: hp,
+      attack: ENEMY.attack * scale * (boss ? BOSS.attackMult : 1),
+      speed: boss ? BOSS.speed : ENEMY.speed,
+      shootTimer: 1 + random() * 1.5,
+      specialTimer: 4,
+      hitFlash: 0,
+    });
+  }
+
+  /** Buy a turret (docked only): placed on the next free slot ringing the base. */
+  function buyTurret() {
+    if (!state.docked || state.over) return 0;
+    if (state.turrets.length >= turretSlots()) return 0;
+    const price = TURRET.baseCost + TURRET.costStep * state.turrets.length;
+    if (state.credits < price) return 0;
+    state.credits -= price;
+    const slot = TURRET_SLOTS[state.turrets.length];
+    const a = (slot * Math.PI) / 180;
+    state.turrets.push({
+      x: BASE.x + Math.cos(a) * 100,
+      y: BASE.y + Math.sin(a) * 100,
+      angle: a,
+      cooldown: 0,
+      flash: 0,
+      aim: a,
+    });
+    addLog(`Turret installed on ring slot ${state.turrets.length} — ${price} credits.`);
+    return EVENT_UPGRADE;
+  }
+
+  /** Reinforce the base (docked only): +100 max HP and a full repair. */
+  function buyBaseUpgrade() {
+    if (!state.docked || state.over) return 0;
+    if (state.base.level >= BASE_DEF.maxLevel) return 0;
+    const price = BASE_DEF.upgradeCost * state.base.level;
+    if (state.credits < price) return 0;
+    state.credits -= price;
+    state.base.level += 1;
+    recomputeStats();
+    state.base.hp = state.base.maxHp;
+    addLog(`Base reinforced to level ${state.base.level} — ${price} credits.`);
+    return EVENT_UPGRADE;
+  }
+
+  /** Spend a skill point on branch `index` (0 base, 1 defense, 2 ship). Points persist rebirth. */
+  function buySkill(index) {
+    if (state.over || index < 0 || index >= SKILL_TREE.length) return 0;
+    const def = SKILL_TREE[index];
+    const level = state.skills[def.key];
+    if (level >= def.max || state.skillPoints < 1) return 0;
+    state.skillPoints -= 1;
+    state.skills[def.key] = level + 1;
+    recomputeStats();
+    addLog(`Skill learned: ${def.name} Lv ${level + 1}.`);
+    return EVENT_UPGRADE;
+  }
+
+  /** Prestige: unlocked by beating the wave-10 boss. Resets the run, keeps the skill
+   *  tree, and adds +25% to mining credits, attack and defense. Enemy scaling is fixed,
+   *  so the early waves fall faster after every rebirth. */
+  function rebirth() {
+    if (state.over || !state.rebirthUnlocked || state.wave.phase !== 'build') return 0;
+    state.rebirths += 1;
+    state.wave = { number: 0, phase: 'build', spawnLeft: 0, spawnTimer: 0, boss: false, bossSpawned: false };
+    state.enemies.length = 0;
+    state.projectiles.length = 0;
+    state.turrets.length = 0;
+    state.base.level = 1;
+    state.credits = 0;
+    state.cargo = { he3: 0, ice: 0, mineral: 0 };
+    state.upgrades = { tank: 0, laser: 0, engine: 0, cargo: 0 };
+    for (const planet of planets) {
+      planet.scanned = false;
+      planet.depositLeft = planet.deposit;
+      planet.miningLogged = false;
+    }
+    derelict.scanned = false;
+    recomputeStats();
+    state.base.hp = state.base.maxHp;
+    state.shipHull = state.shipHullMax;
+    ship.fuel = state.stats.maxFuel;
+    ship.x = BASE.x;
+    ship.y = BASE.y - 260;
+    ship.vx = 0;
+    ship.vy = 0;
+    ship.angle = -Math.PI / 2;
+    state.docked = false;
+    state.autopilot = null;
+    addLog(`REBIRTH #${state.rebirths} — mining, attack and defense x${rebirthMult().toFixed(2)}. The early waves will fall faster.`);
+    return EVENT_REBIRTH;
+  }
+
+  /** One combat tick: spawn the wave, move and shoot enemies, answer with turrets and
+   *  the ship's cannon, fly the projectiles home, and clear the wave or lose the base. */
+  function updateCombat(dt) {
+    let events = 0;
+    const wave = state.wave;
+
+    // Spawn the wave's raiders over time; the boss of a boss wave comes first.
+    if (wave.phase === 'wave' && wave.spawnLeft > 0) {
+      wave.spawnTimer -= dt;
+      if (wave.spawnTimer <= 0) {
+        wave.spawnTimer = WAVE.spawnInterval;
+        if (wave.boss && !wave.bossSpawned) {
+          spawnEnemy(true);
+          wave.bossSpawned = true;
+        } else {
+          spawnEnemy(false);
+        }
+        wave.spawnLeft -= 1;
+      }
+    }
+
+    // Turrets: nearest enemy in range gets a shot.
+    const range = turretRange();
+    const damage = turretDamage();
+    for (const turret of state.turrets) {
+      turret.cooldown -= dt;
+      if (turret.flash > 0) turret.flash -= dt;
+      if (turret.cooldown > 0) continue;
+      let best = null;
+      let bestDist = range;
+      for (const enemy of state.enemies) {
+        const d = dist(turret.x, turret.y, enemy.x, enemy.y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = enemy;
+        }
+      }
+      if (best !== null) {
+        turret.aim = Math.atan2(best.y - turret.y, best.x - turret.x);
+        turret.cooldown = 1 / TURRET.rate;
+        turret.flash = 0.12;
+        fireProjectile(turret.x, turret.y, best.x, best.y, 520, damage, true, 'ship');
+      }
+    }
+
+    // The ship's cannon: auto-fires at the nearest enemy in range while undocked.
+    if (!state.docked) {
+      state.shipWeaponTimer -= dt;
+      if (state.shipWeaponTimer <= 0 && state.enemies.length > 0) {
+        let best = null;
+        let bestDist = SHIP_WEAPON.range;
+        for (const enemy of state.enemies) {
+          const d = dist(ship.x, ship.y, enemy.x, enemy.y);
+          if (d < bestDist) {
+            bestDist = d;
+            best = enemy;
+          }
+        }
+        if (best !== null) {
+          state.shipWeaponTimer = 1 / SHIP_WEAPON.rate;
+          fireProjectile(ship.x, ship.y, best.x, best.y, 520, shipWeaponDamage(), true, 'ship');
+        }
+      }
+    }
+
+    // Enemies: fly for the base, shoot the ship when close, chew the base when they arrive.
+    for (const enemy of state.enemies) {
+      if (enemy.hitFlash > 0) enemy.hitFlash -= dt;
+      const dBase = dist(enemy.x, enemy.y, BASE.x, BASE.y);
+      const dShip = dist(enemy.x, enemy.y, ship.x, ship.y);
+      if (dBase > BASE.radius + 24) {
+        const nx = (BASE.x - enemy.x) / dBase;
+        const ny = (BASE.y - enemy.y) / dBase;
+        enemy.x += nx * enemy.speed * dt;
+        enemy.y += ny * enemy.speed * dt;
+      } else {
+        state.base.hp -= enemy.attack * dt;
+        events |= EVENT_BASE_HIT;
+      }
+      enemy.shootTimer -= dt;
+      if (!enemy.boss && enemy.shootTimer <= 0 && dShip < ENEMY.shootRange && !state.docked) {
+        enemy.shootTimer = ENEMY.shootInterval;
+        fireProjectile(enemy.x, enemy.y, ship.x, ship.y, 220, ENEMY.shootDamage * waveScale(wave.number), false, 'ship');
+      }
+      if (enemy.boss) {
+        enemy.specialTimer -= dt;
+        if (enemy.specialTimer <= 0) {
+          enemy.specialTimer = 4;
+          const targetShip = dShip < 600 && !state.docked;
+          const tx = targetShip ? ship.x : BASE.x;
+          const ty = targetShip ? ship.y : BASE.y;
+          const baseAngle = Math.atan2(ty - enemy.y, tx - enemy.x);
+          for (const off of [-0.35, 0, 0.35]) {
+            const a = baseAngle + off;
+            state.projectiles.push({
+              x: enemy.x + Math.cos(a) * (enemy.radius + 6),
+              y: enemy.y + Math.sin(a) * (enemy.radius + 6),
+              vx: Math.cos(a) * 240,
+              vy: Math.sin(a) * 240,
+              damage: 10 * waveScale(wave.number),
+              friendly: false,
+              target: targetShip ? 'ship' : 'base',
+              life: 4,
+            });
+          }
+        }
+      }
+    }
+
+    // Projectiles: fly straight, land on the first thing in their way.
+    for (let index = state.projectiles.length - 1; index >= 0; index -= 1) {
+      const p = state.projectiles[index];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+      let dead = p.life <= 0 || p.x < 0 || p.x > WORLD.size || p.y < 0 || p.y > WORLD.size;
+      if (!dead && p.friendly) {
+        for (let e = state.enemies.length - 1; e >= 0; e -= 1) {
+          const enemy = state.enemies[e];
+          if (dist(p.x, p.y, enemy.x, enemy.y) < enemy.radius + 6) {
+            enemy.hp -= p.damage;
+            enemy.hitFlash = 0.12;
+            dead = true;
+            if (enemy.hp <= 0) events |= killEnemy(e);
+            break;
+          }
+        }
+      } else if (!dead && !p.friendly) {
+        if (p.target === 'ship' && !state.docked && dist(p.x, p.y, ship.x, ship.y) < SHIP.radius + 5) {
+          state.shipHull -= p.damage;
+          dead = true;
+        } else if (p.target === 'base' && dist(p.x, p.y, BASE.x, BASE.y) < BASE.radius + 6) {
+          state.base.hp -= p.damage;
+          events |= EVENT_BASE_HIT;
+          dead = true;
+        }
+      }
+      if (dead) state.projectiles.splice(index, 1);
+    }
+
+    // Wave cleared: everyone spawned is dead.
+    if (wave.phase === 'wave' && wave.spawnLeft === 0 && state.enemies.length === 0) {
+      const reward = WAVE.rewardBase + WAVE.rewardPerWave * wave.number;
+      state.credits += reward;
+      state.earned += reward;
+      state.skillPoints += 1;
+      state.score += 10;
+      wave.phase = 'build';
+      addLog(`Wave ${wave.number} cleared — +${reward} credits, +1 skill point.`);
+      events |= EVENT_WAVE_CLEAR | checkComplete();
+    }
+
+    // Losing: the base falls, or the ship is destroyed.
+    if (state.base.hp <= 0 && !state.over) {
+      state.base.hp = 0;
+      state.over = true;
+      state.overReason = 'base';
+      addLog('The home base was destroyed.');
+      events |= EVENT_OVER;
+    } else if (state.shipHull <= 0 && !state.over) {
+      state.shipHull = 0;
+      state.over = true;
+      state.overReason = 'ship';
+      addLog('Your ship was destroyed.');
+      events |= EVENT_OVER;
+    }
+    return events;
+  }
+
+  /** A projectile with a target: friendly shots aim at enemies, hostile ones at the ship or base. */
+  function fireProjectile(fromX, fromY, toX, toY, speed, damage, friendly, target) {
+    const a = Math.atan2(toY - fromY, toX - fromX);
+    state.projectiles.push({
+      x: fromX + Math.cos(a) * 18,
+      y: fromY + Math.sin(a) * 18,
+      vx: Math.cos(a) * speed,
+      vy: Math.sin(a) * speed,
+      damage,
+      friendly,
+      target,
+      life: 3,
+    });
+  }
+
+  /** Remove enemy `index` and pay out: a boss pays bonus credits, skill points, and
+   *  unlocks rebirth (wave 10) or wins the mission (wave 30). */
+  function killEnemy(index) {
+    const enemy = state.enemies[index];
+    state.enemies.splice(index, 1);
+    if (!enemy.boss) {
+      state.score += 5;
+      return 0;
+    }
+    state.score += 100;
+    state.credits += BOSS.reward;
+    state.earned += BOSS.reward;
+    state.skillPoints += BOSS.skillPoints;
+    addLog(`BOSS DESTROYED — +${BOSS.reward} credits, +${BOSS.skillPoints} skill points!`);
+    let events = EVENT_BOSS_DOWN;
+    if (state.wave.number === 10 && !state.rebirthUnlocked) {
+      state.rebirthUnlocked = true;
+      addLog('REBIRTH UNLOCKED — press K, then R, to prestige and grow stronger.');
+    }
+    if (state.wave.number === WIN_WAVE) {
+      state.won = true;
+      state.complete = true;
+      addLog('MISSION COMPLETE — the wave-30 boss is destroyed! Endless mode continues.');
+      events |= EVENT_WIN | EVENT_COMPLETE;
+    }
+    return events | checkComplete();
+  }
+
   function dock() {
     state.docked = true;
     state.autopilot = null;
     ship.vx = 0;
     ship.vy = 0;
     let events = EVENT_DOCK;
-    const value =
-      Math.floor(state.cargo.he3) * RESOURCES.he3.price +
-      Math.floor(state.cargo.ice) * RESOURCES.ice.price +
-      Math.floor(state.cargo.mineral) * RESOURCES.mineral.price;
+    // Cargo sells at the rebirth multiplier: mining-credit gain grows +25% per rebirth.
+    const value = Math.floor(
+      (Math.floor(state.cargo.he3) * RESOURCES.he3.price +
+        Math.floor(state.cargo.ice) * RESOURCES.ice.price +
+        Math.floor(state.cargo.mineral) * RESOURCES.mineral.price) *
+        rebirthMult(),
+    );
     if (value > 0) {
       state.credits += value;
       state.earned += value;
@@ -305,10 +728,14 @@ export function createWorld(random) {
       rock.x = WORLD.center + Math.cos(rock.angle) * rock.radius;
       rock.y = WORLD.center + Math.sin(rock.angle) * rock.radius;
     }
-    if (state.over || state.docked) {
+    if (state.over) return 0;
+    if (state.docked) {
       state.mining = false;
       state.miningTarget = null;
-      return 0;
+      // Docked: the hull patches itself, but the fight at the base goes on — turrets
+      // keep firing and the wave keeps coming while the player shops.
+      state.shipHull = Math.min(state.shipHullMax, state.shipHull + 2 * dt);
+      return updateCombat(dt);
     }
 
     // Steering: manual thrust, or the autopilot steering toward its target.
@@ -416,13 +843,18 @@ export function createWorld(random) {
       state.driftTimer -= dt;
       if (state.driftTimer <= 0) {
         state.over = true;
+        state.overReason = 'fuel';
         addLog('Out of fuel — stranded in deep space.');
         events |= EVENT_OVER;
       }
     }
+    if (!harmless) events |= updateCombat(dt);
     return events;
   }
 
   reset();
-  return { state, reset, step, tryScan, tryDock, undock, buyUpgrade, setAutopilot, clearAutopilot, cargoTotal };
+  return {
+    state, reset, step, tryScan, tryDock, undock, buyUpgrade, setAutopilot, clearAutopilot,
+    cargoTotal, startWave, buyTurret, buyBaseUpgrade, buySkill, rebirth, turretSlots, rebirthMult,
+  };
 }

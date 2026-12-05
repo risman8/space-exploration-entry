@@ -8,14 +8,16 @@
 import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
 import {
-  EVENT_COMPLETE, EVENT_DOCK, EVENT_MINING, EVENT_OVER, EVENT_SCAN, EVENT_SOLD,
-  EVENT_UNDOCK, EVENT_UPGRADE, createWorld,
+  EVENT_BASE_HIT, EVENT_BOSS_DOWN, EVENT_COMPLETE, EVENT_DOCK, EVENT_MINING, EVENT_OVER,
+  EVENT_REBIRTH, EVENT_SCAN, EVENT_SOLD, EVENT_UNDOCK, EVENT_UPGRADE, EVENT_WAVE_CLEAR,
+  EVENT_WAVE_START, EVENT_WIN, createWorld,
 } from './world.js';
 import {
-  ACTION_CONFIRM, ACTION_PAUSE, ACTION_SCAN, ACTION_UPGRADE_1, ACTION_UPGRADE_2,
-  ACTION_UPGRADE_3, ACTION_UPGRADE_4, createInput,
+  ACTION_BASE, ACTION_CONFIRM, ACTION_PAUSE, ACTION_REBIRTH, ACTION_SCAN, ACTION_SKILL,
+  ACTION_TURRET, ACTION_UPGRADE_1, ACTION_UPGRADE_2, ACTION_UPGRADE_3, ACTION_UPGRADE_4,
+  ACTION_WAVE, createInput,
 } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, upgradeButtonAt } from './render.js';
+import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, skillButtonAt, upgradeButtonAt } from './render.js';
 import { stageShot } from './shots.js';
 
 /** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
@@ -86,6 +88,29 @@ function playEvents(events) {
     beep(392, 0.3, 'sawtooth', 0.05);
     beep(196, 0.5, 'sawtooth', 0.05, 0.25);
   }
+  if (events & EVENT_WAVE_START) {
+    beep(330, 0.12, 'square', 0.05);
+    beep(247, 0.2, 'square', 0.05, 0.1);
+  }
+  if (events & EVENT_WAVE_CLEAR) {
+    beep(659, 0.12, 'sine', 0.07);
+    beep(880, 0.2, 'sine', 0.07, 0.1);
+  }
+  if (events & EVENT_BOSS_DOWN) {
+    beep(523, 0.14, 'triangle', 0.07);
+    beep(659, 0.14, 'triangle', 0.07, 0.12);
+    beep(784, 0.3, 'triangle', 0.07, 0.24);
+  }
+  if (events & EVENT_REBIRTH) {
+    beep(1046, 0.2, 'sine', 0.07);
+    beep(1318, 0.3, 'sine', 0.07, 0.15);
+  }
+  if (events & EVENT_WIN) {
+    beep(523, 0.14, 'sine', 0.07);
+    beep(659, 0.14, 'sine', 0.07, 0.12);
+    beep(784, 0.14, 'sine', 0.07, 0.24);
+    beep(1046, 0.4, 'sine', 0.07, 0.36);
+  }
 }
 
 function readBest() {
@@ -108,7 +133,7 @@ function runShot(name) {
   const scene = stageShot(name, world);
   let painted = 0;
   function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
+    renderer.draw(world.state, scene.screen, scene.best, scene.skillOpen);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -123,6 +148,12 @@ function runGame() {
   let accumulator = 0;
   let last = performance.now();
   let mineTick = 0;
+  let skillOpen = false;
+  let rebirthArmedAt = 0;
+
+  // Playtest/debug handle: the world object, so an automated check can drive the
+  // waves, skills and rebirth and read the state back. Harmless in normal play.
+  window.__starfall = world;
 
   // Screen readers (and anyone watching the page's text) hear the screen changes.
   function announce(message) {
@@ -133,6 +164,8 @@ function runGame() {
     world.reset();
     accumulator = 0;
     mineTick = 0;
+    skillOpen = false;
+    rebirthArmedAt = 0;
     screen = SCREEN_PLAY;
     announce('Playing. Scan planets, mine resources, sell at home base. Reach 500 credits.');
   }
@@ -143,7 +176,14 @@ function runGame() {
       best = world.state.score;
       saveBest(best);
     }
-    announce(`Stranded. Score ${world.state.score}. Best ${best}.`);
+    const reason = world.state.overReason;
+    announce(
+      reason === 'base'
+        ? `Base destroyed. Score ${world.state.score}. Best ${best}.`
+        : reason === 'ship'
+          ? `Ship destroyed. Score ${world.state.score}. Best ${best}.`
+          : `Stranded. Score ${world.state.score}. Best ${best}.`,
+    );
   }
 
   function handleActions() {
@@ -151,7 +191,10 @@ function runGame() {
     if (actions & ACTION_CONFIRM) {
       ensureAudio();
       if (screen === SCREEN_TITLE || screen === SCREEN_OVER) startGame();
-      else if (screen === SCREEN_PLAY && world.state.docked) {
+      else if (screen === SCREEN_PLAY && skillOpen) {
+        skillOpen = false;
+        announce('Skill tree closed.');
+      } else if (screen === SCREEN_PLAY && world.state.docked) {
         const events = world.undock();
         playEvents(events);
         announce('Undocked.');
@@ -169,7 +212,40 @@ function runGame() {
         announce('Playing.');
       }
     }
-    if (screen === SCREEN_PLAY && !world.state.docked) {
+    if (actions & ACTION_SKILL) {
+      if (screen === SCREEN_PLAY) {
+        skillOpen = !skillOpen;
+        announce(skillOpen ? 'Skill tree open. 1-3 to learn, R to rebirth.' : 'Skill tree closed.');
+      }
+    }
+    if (actions & ACTION_WAVE) {
+      if (screen === SCREEN_PLAY && !skillOpen) {
+        const events = world.startWave();
+        if (events) {
+          playEvents(events);
+          announce(`Wave ${world.state.wave.number} inbound — defend the base!`);
+        }
+      }
+    }
+    if (actions & ACTION_REBIRTH) {
+      // Rebirth needs two presses within 3 seconds: it wipes the run's progress.
+      if (screen === SCREEN_PLAY && world.state.rebirthUnlocked && world.state.wave.phase === 'build') {
+        const now = performance.now();
+        if (now - rebirthArmedAt < 3000) {
+          const events = world.rebirth();
+          if (events) {
+            playEvents(events);
+            announce(`Rebirth #${world.state.rebirths} — multipliers x${world.rebirthMult().toFixed(2)}.`);
+            skillOpen = false;
+          }
+          rebirthArmedAt = 0;
+        } else {
+          rebirthArmedAt = now;
+          announce('Press R again within 3 seconds to confirm rebirth.');
+        }
+      }
+    }
+    if (screen === SCREEN_PLAY && !world.state.docked && !skillOpen) {
       if (actions & ACTION_SCAN) {
         // E near the base docks; anywhere else it scans the nearest unscanned body.
         const events = world.tryDock() || world.tryScan();
@@ -182,12 +258,21 @@ function runGame() {
         }
       }
     }
-    if (screen === SCREEN_PLAY && world.state.docked) {
+    if (screen === SCREEN_PLAY && skillOpen) {
+      let bought = 0;
+      if (actions & ACTION_UPGRADE_1) bought = world.buySkill(0);
+      else if (actions & ACTION_UPGRADE_2) bought = world.buySkill(1);
+      else if (actions & ACTION_UPGRADE_3) bought = world.buySkill(2);
+      if (bought) playEvents(bought);
+    }
+    if (screen === SCREEN_PLAY && world.state.docked && !skillOpen) {
       let bought = 0;
       if (actions & ACTION_UPGRADE_1) bought = world.buyUpgrade(0);
       else if (actions & ACTION_UPGRADE_2) bought = world.buyUpgrade(1);
       else if (actions & ACTION_UPGRADE_3) bought = world.buyUpgrade(2);
       else if (actions & ACTION_UPGRADE_4) bought = world.buyUpgrade(3);
+      else if (actions & ACTION_TURRET) bought = world.buyTurret();
+      else if (actions & ACTION_BASE) bought = world.buyBaseUpgrade();
       if (bought) playEvents(bought);
     }
   }
@@ -195,12 +280,39 @@ function runGame() {
   function handleClick() {
     const click = input.takeClick();
     if (click === null || screen !== SCREEN_PLAY) return;
+    if (skillOpen) {
+      const logical = renderer.toLogical(click.clientX, click.clientY);
+      const hit = skillButtonAt(logical.x, logical.y);
+      if (hit === null) {
+        skillOpen = false;
+        announce('Skill tree closed.');
+        return;
+      }
+      if (hit.type === 'skill') {
+        const bought = world.buySkill(hit.index);
+        if (bought) playEvents(bought);
+      } else if (hit.type === 'rebirth') {
+        const events = world.rebirth();
+        if (events) {
+          playEvents(events);
+          announce(`Rebirth #${world.state.rebirths}.`);
+          skillOpen = false;
+        }
+      }
+      return;
+    }
     if (world.state.docked) {
       const logical = renderer.toLogical(click.clientX, click.clientY);
       const hit = upgradeButtonAt(logical.x, logical.y);
       if (hit === null) return;
       if (hit.type === 'upgrade') {
         const bought = world.buyUpgrade(hit.index);
+        if (bought) playEvents(bought);
+      } else if (hit.type === 'turret') {
+        const bought = world.buyTurret();
+        if (bought) playEvents(bought);
+      } else if (hit.type === 'base') {
+        const bought = world.buyBaseUpgrade();
         if (bought) playEvents(bought);
       } else {
         const events = world.undock();
@@ -229,9 +341,12 @@ function runGame() {
         beep(120, 0.08, 'square', 0.025);
       }
     }
-    if (events & (EVENT_SCAN | EVENT_DOCK | EVENT_SOLD | EVENT_UPGRADE | EVENT_COMPLETE)) playEvents(events);
+    if (events & (EVENT_SCAN | EVENT_DOCK | EVENT_SOLD | EVENT_UPGRADE | EVENT_COMPLETE | EVENT_WAVE_START | EVENT_WAVE_CLEAR | EVENT_BOSS_DOWN | EVENT_REBIRTH | EVENT_WIN)) playEvents(events);
     if (events & EVENT_DOCK) announce('Docked. Cargo sold, tanks refuelled. Press 1-4 to upgrade.');
-    if (events & EVENT_COMPLETE) announce('Mission complete! 500 credits earned. Keep exploring.');
+    if (events & EVENT_WAVE_CLEAR) announce(`Wave ${world.state.wave.number} cleared!`);
+    if (events & EVENT_BOSS_DOWN) announce('Boss destroyed!');
+    if (events & EVENT_WIN) announce('Mission complete — wave-30 boss defeated! Endless mode continues.');
+    else if (events & EVENT_COMPLETE) announce('Mission complete! 500 credits earned. Keep exploring.');
     if (events & EVENT_OVER) endGame();
     else if (events & EVENT_UNDOCK) announce('Undocked.');
   }
@@ -250,7 +365,7 @@ function runGame() {
     } else {
       accumulator = 0;
     }
-    renderer.draw(world.state, screen, best);
+    renderer.draw(world.state, screen, best, skillOpen);
   }
 
   // Leaving the tab pauses a running game rather than letting the ship drift unseen.
